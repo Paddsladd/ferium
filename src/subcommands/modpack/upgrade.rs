@@ -33,7 +33,7 @@ pub async fn upgrade(modpack: &'_ Modpack) -> Result<()> {
         .identifier
         .download_file(
             |total| {
-                progress_bar.println("Downloading Modpack".bold().to_string());
+                crate::println_above(&progress_bar, "Downloading Modpack".bold().to_string());
                 progress_bar.enable_steady_tick(Duration::from_millis(100));
                 progress_bar.set_length(total as u64);
             },

@@ -1,7 +1,7 @@
 use crate::{
     default_semaphore,
     download::{clean, download},
-    CROSS, SEMAPHORE, STYLE_NO, TICK,
+    println_above, CROSS, SEMAPHORE, STYLE_NO, TICK,
 };
 use anyhow::{anyhow, bail, Result};
 use colored::Colorize as _;
@@ -84,12 +84,15 @@ pub async fn get_platform_downloadables(profile: &Profile) -> Result<(Vec<Downlo
                 progress_bar.lock().inc(1);
                 match result {
                     Ok(mut download_file) => {
-                        progress_bar.lock().println(format!(
-                            "{} {:pad_len$}  {}",
-                            TICK.clone(),
-                            mod_.name,
-                            download_file.filename().dimmed()
-                        ));
+                        println_above(
+                            &progress_bar.lock(),
+                            format!(
+                                "{} {:pad_len$}  {}",
+                                TICK.clone(),
+                                mod_.name,
+                                download_file.filename().dimmed()
+                            ),
+                        );
                         for dep in take(&mut download_file.dependencies) {
                             dep_sender.send(Mod::new(
                                 format!(
@@ -121,10 +124,12 @@ pub async fn get_platform_downloadables(profile: &Profile) -> Result<(Vec<Downlo
                             progress_bar.lock().finish_and_clear();
                             bail!(err);
                         }
-                        progress_bar.lock().println(format!(
-                            "{}",
-                            format!("{CROSS} {:pad_len$}  {err}", mod_.name).red()
-                        ));
+                        println_above(
+                            &progress_bar.lock(),
+                            format!("{CROSS} {:pad_len$}  {err}", mod_.name)
+                                .red()
+                                .to_string(),
+                        );
                         Ok(None)
                     }
                 }

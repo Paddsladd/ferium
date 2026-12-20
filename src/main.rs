@@ -28,7 +28,7 @@ use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use clap::{CommandFactory, Parser};
 use cli::{Ferium, ModpackSubCommands, ProfileSubCommands, SubCommands};
 use colored::{ColoredString, Colorize};
-use indicatif::ProgressStyle;
+use indicatif::{ProgressBar, ProgressStyle};
 use libium::{
     config::{
         self,
@@ -52,6 +52,18 @@ pub static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 #[must_use]
 pub const fn default_semaphore() -> Semaphore {
     Semaphore::const_new(DEFAULT_PARALLEL_TASKS)
+}
+
+/// Print `msg` above `progress_bar`
+///
+/// `ProgressBar::println` prints nothing when the progress bar is hidden
+/// (e.g. when stdout is not a terminal), so fall back to a plain `println!` in that case.
+pub fn println_above(progress_bar: &ProgressBar, msg: impl AsRef<str>) {
+    if progress_bar.is_hidden() {
+        println!("{}", msg.as_ref());
+    } else {
+        progress_bar.println(msg);
+    }
 }
 
 /// Indicatif themes

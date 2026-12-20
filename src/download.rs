@@ -1,4 +1,4 @@
-use crate::{default_semaphore, SEMAPHORE, STYLE_BYTE, TICK};
+use crate::{default_semaphore, println_above, SEMAPHORE, STYLE_BYTE, TICK};
 use anyhow::{anyhow, bail, Error, Result};
 use colored::Colorize as _;
 use fs_extra::{
@@ -125,15 +125,18 @@ pub async fn download(
                     progress_bar.lock().inc(additional as u64);
                 })
                 .await?;
-            progress_bar.lock().println(format!(
-                "{} Downloaded  {:>7}  {}",
-                *TICK,
-                size::Size::from_bytes(length)
-                    .format()
-                    .with_base(size::Base::Base10)
-                    .to_string(),
-                filename.dimmed(),
-            ));
+            println_above(
+                &progress_bar.lock(),
+                format!(
+                    "{} Downloaded  {:>7}  {}",
+                    *TICK,
+                    size::Size::from_bytes(length)
+                        .format()
+                        .with_base(size::Base::Base10)
+                        .to_string(),
+                    filename.dimmed(),
+                ),
+            );
             Ok::<(), Error>(())
         });
     }
