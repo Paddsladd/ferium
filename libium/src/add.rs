@@ -1,10 +1,10 @@
 use crate::{
     config::{
         filters::{Filter, ReleaseChannel},
-        structs::{ModIdentifier, ModLoader, Profile},
+        structs::{Mod, ModIdentifier, ModLoader, Profile},
     },
     iter_ext::IterExt as _,
-    upgrade::{check, Metadata},
+    upgrade::{check, mod_downloadable, Metadata},
     CURSEFORGE_API, GITHUB_API, MODRINTH_API,
 };
 use serde::Deserialize;
@@ -86,6 +86,28 @@ struct ReleaseAssetConnection {
 struct ReleaseAsset {
     id: String,
     name: String,
+}
+
+/// The number of releases requested when adding GitHub repositories, which is the maximum GitHub allows
+const GH_RELEASES_LIMIT: usize = 100;
+
+/// Check _all_ the releases of a GitHub repository for a file that matches the pin or `filters`
+///
+/// This is slower as it can't be batched, so it should only be used if
+/// the repository has more than [`GH_RELEASES_LIMIT`] releases and the newest ones did not match.
+async fn check_all_gh_releases(identifier: ModIdentifier, filters: Vec<Filter>) -> Result<()> {
+    Mod::new(String::new(), identifier, Vec::new(), false)
+        .fetch_download_file(filters)
+        .await
+        .map(drop)
+        .map_err(|err| match err {
+            mod_downloadable::Error::DistributionDenied(_) => Error::DistributionDenied,
+            mod_downloadable::Error::CheckError(err) => err.into(),
+            mod_downloadable::Error::InvalidPinID => Error::IncorrectVersionPin,
+            mod_downloadable::Error::ModrinthError(err) => err.into(),
+            mod_downloadable::Error::CurseForgeError(err) => err.into(),
+            mod_downloadable::Error::GitHubError(err) => err.into(),
+        })
 }
 
 pub fn parse_id(id: String) -> Result<ModIdentifier> {
@@ -198,7 +220,7 @@ pub async fn add(
                         login
                     }}
                     name
-                    releases(first: 100) {{
+                    releases(first: {GH_RELEASES_LIMIT}) {{
                         nodes {{
                             name
                             description
@@ -438,30 +460,41 @@ pub async fn add(
     );
 
     for (((owner, repo), releases), pin) in gh_repos.into_iter().zip(gh_asset_ids) {
-        let res =
-            'gh_check: {
-                let identifier =
-                    ModIdentifier::GitHubRepository((owner.clone(), repo.clone()), pin.clone());
+        let res = 'gh_check: {
+            let identifier =
+                ModIdentifier::GitHubRepository((owner.clone(), repo.clone()), pin.clone());
 
-                if profile.mods.iter().any(|mod_| {
-                    mod_.name.eq_ignore_ascii_case(repo.as_ref())
-                        || matches!(
-                            &mod_.identifier,
-                            ModIdentifier::GitHubRepository((o, r), _) if o == &owner && r == &repo,
-                        )
-                }) {
-                    break 'gh_check Err(Error::AlreadyAdded);
-                }
-                if let Some(pin) = &pin {
-                    if !releases
-                        .into_iter()
-                        .flat_map(|release| release.release_assets.nodes)
-                        .any(|asset| &asset.id == pin)
-                    {
+            if profile.mods.iter().any(|mod_| {
+                mod_.name.eq_ignore_ascii_case(repo.as_ref())
+                    || matches!(
+                        &mod_.identifier,
+                        ModIdentifier::GitHubRepository((o, r), _) if o == &owner && r == &repo,
+                    )
+            }) {
+                break 'gh_check Err(Error::AlreadyAdded);
+            }
+            let has_older_releases = releases.len() >= GH_RELEASES_LIMIT;
+            if let Some(pin) = &pin {
+                if !releases
+                    .into_iter()
+                    .flat_map(|release| release.release_assets.nodes)
+                    .any(|asset| &asset.id == pin)
+                {
+                    if !has_older_releases {
                         break 'gh_check Err(Error::IncorrectVersionPin);
                     }
-                } else if perform_checks {
-                    // Check if the repo is compatible
+                    if let Err(err) = check_all_gh_releases(identifier.clone(), Vec::new()).await {
+                        break 'gh_check Err(err);
+                    }
+                }
+            } else if perform_checks {
+                // Check if the repo is compatible
+                let filters = if override_profile {
+                    profile.filters.clone()
+                } else {
+                    [profile.filters.clone(), filters.clone()].concat()
+                };
+                let result =
                     check::select_latest(
                         releases
                             .into_iter()
@@ -494,25 +527,29 @@ pub async fn add(
                             })
                             .collect_vec()
                             .iter(),
-                        if override_profile {
-                            profile.filters.clone()
-                        } else {
-                            [profile.filters.clone(), filters.clone()].concat()
-                        },
+                        filters.clone(),
                     )
-                    .await?;
+                    .await;
+                match result {
+                    Err(check::Error::FilterEmpty(_) | check::Error::IntersectFailure)
+                        if has_older_releases =>
+                    {
+                        check_all_gh_releases(identifier.clone(), filters).await?;
+                    }
+                    result => drop(result?),
                 }
+            }
 
-                profile.push_mod(
-                    repo.clone(),
-                    identifier.clone(),
-                    repo.clone(),
-                    override_profile,
-                    filters.clone(),
-                );
+            profile.push_mod(
+                repo.clone(),
+                identifier.clone(),
+                repo.clone(),
+                override_profile,
+                filters.clone(),
+            );
 
-                Ok(identifier)
-            };
+            Ok(identifier)
+        };
         match res {
             Ok(id) => success_names.push((format!("{owner}/{repo}"), id)),
             Err(err) => errors.push((format!("{owner}/{repo}"), err)),

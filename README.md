@@ -250,6 +250,16 @@ If ferium fails to download a mod, it will print its name in red and try to give
 > When upgrading, any files not downloaded by ferium will be moved to the `.old` folder in the output directory.  
 > See [user mods](#user-mods) for information on how to add mods that ferium cannot download.
 
+#### Shared Mods
+
+Mods are downloaded to a shared folder separated by Minecraft version (e.g. `shared/26.3/mod1.jar` or `shared/25w31a/mod2.jar`), and symlinked into your output directory. Profiles with the same Minecraft version reuse the same files. If a profile has multiple Minecraft versions, the first one is used.
+
+The shared folder is located next to the config file by default. You can change this using `--shared-dir` or the `FERIUM_SHARED_DIR` environment variable.
+
+> [!NOTE]
+> This is not available on Windows, where mods are downloaded directly to the output directory.  
+> Ferium does not delete files from the shared folder, since other profiles may be using them.
+
 ### Upgrading Modpacks
 
 > [!WARNING]

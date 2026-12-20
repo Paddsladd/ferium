@@ -33,6 +33,14 @@ pub struct Ferium {
     #[clap(long, short, visible_aliases = ["config", "conf"])]
     #[clap(value_hint(ValueHint::FilePath))]
     pub config_file: Option<PathBuf>,
+    /// Set the shared mods directory.
+    /// Mods are downloaded to `<shared dir>/<game version>/` and symlinked into the output directory,
+    /// so that profiles with the same game version can share them.
+    /// Defaults to a `shared` folder next to the config file.
+    #[cfg(not(windows))]
+    #[clap(long, env = "FERIUM_SHARED_DIR")]
+    #[clap(value_hint(ValueHint::DirPath))]
+    pub shared_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Subcommand)]

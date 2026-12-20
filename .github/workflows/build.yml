@@ -68,7 +68,7 @@ jobs:
         run: cargo clippy
 
       - name: Run tests
-        run: cargo nextest run --no-default-features --no-fail-fast
+        run: cargo nextest run --no-default-features --no-fail-fast --run-ignored all
 
       - name: Build macOS Intel
         if: matrix.os == 'macos-latest'

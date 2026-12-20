@@ -1,7 +1,7 @@
 use crate::{
     default_semaphore,
-    download::{clean, download},
-    CROSS, SEMAPHORE, STYLE_NO, TICK,
+    download::{clean, clean_links, download, link, remove_dupes, share},
+    println_above, CROSS, SEMAPHORE, STYLE_NO, TICK,
 };
 use anyhow::{anyhow, bail, Result};
 use colored::Colorize as _;
@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use std::{
     fs::read_dir,
     mem::take,
+    path::{absolute, Path},
     sync::{mpsc, Arc},
     time::Duration,
 };
@@ -84,12 +85,15 @@ pub async fn get_platform_downloadables(profile: &Profile) -> Result<(Vec<Downlo
                 progress_bar.lock().inc(1);
                 match result {
                     Ok(mut download_file) => {
-                        progress_bar.lock().println(format!(
-                            "{} {:pad_len$}  {}",
-                            TICK.clone(),
-                            mod_.name,
-                            download_file.filename().dimmed()
-                        ));
+                        println_above(
+                            &progress_bar.lock(),
+                            format!(
+                                "{} {:pad_len$}  {}",
+                                TICK.clone(),
+                                mod_.name,
+                                download_file.filename().dimmed()
+                            ),
+                        );
                         for dep in take(&mut download_file.dependencies) {
                             dep_sender.send(Mod::new(
                                 format!(
@@ -121,10 +125,12 @@ pub async fn get_platform_downloadables(profile: &Profile) -> Result<(Vec<Downlo
                             progress_bar.lock().finish_and_clear();
                             bail!(err);
                         }
-                        progress_bar.lock().println(format!(
-                            "{}",
-                            format!("{CROSS} {:pad_len$}  {err}", mod_.name).red()
-                        ));
+                        println_above(
+                            &progress_bar.lock(),
+                            format!("{CROSS} {:pad_len$}  {err}", mod_.name)
+                                .red()
+                                .to_string(),
+                        );
                         Ok(None)
                     }
                 }
@@ -149,7 +155,11 @@ pub async fn get_platform_downloadables(profile: &Profile) -> Result<(Vec<Downlo
     Ok((to_download, error))
 }
 
-pub async fn upgrade(profile: &Profile) -> Result<()> {
+/// Upgrade the mods in `profile`
+///
+/// If `shared_dir` is provided, mods are downloaded to `shared_dir`/<game version>
+/// and symlinked into the output directory, so that profiles can share them.
+pub async fn upgrade(profile: &Profile, shared_dir: Option<&Path>) -> Result<()> {
     let (mut to_download, error) = get_platform_downloadables(profile).await?;
     let mut to_install = Vec::new();
     if profile.output_dir.join("user").exists()
@@ -168,17 +178,44 @@ pub async fn upgrade(profile: &Profile) -> Result<()> {
         }
     }
 
+    // Download directly to the output directory
+    for downloadable in &mut to_download {
+        downloadable.output = downloadable.filename().into();
+    }
+    remove_dupes(&mut to_download);
+
+    // Make the path absolute so that the symlinks resolve from the output directory
+    let shared_dir = shared_dir.map(absolute).transpose()?;
+    // Profiles without a game version download directly to the output directory
+    let version_dir = shared_dir.as_ref().and_then(|shared_dir| {
+        let version = profile.filters.game_versions()?.first()?;
+        Some(shared_dir.join(version))
+    });
+    let (to_share, mut to_link) = match &version_dir {
+        Some(version_dir) => share(
+            &mut to_download,
+            &to_install,
+            &profile.output_dir,
+            version_dir,
+        )?,
+        None => (Vec::new(), Vec::new()),
+    };
+
     clean(&profile.output_dir, &mut to_download, &mut to_install).await?;
-    to_download
-        .iter_mut()
-        // Download directly to the output directory
-        .map(|thing| thing.output = thing.filename().into())
-        .for_each(drop); // Doesn't drop any data, just runs the iterator
-    if to_download.is_empty() && to_install.is_empty() {
+    if let Some(shared_dir) = &shared_dir {
+        clean_links(&profile.output_dir, &mut to_link, shared_dir)?;
+    }
+
+    if to_download.is_empty() && to_install.is_empty() && to_share.is_empty() && to_link.is_empty()
+    {
         println!("\n{}", "All up to date!".bold());
     } else {
         println!("\n{}\n", "Downloading Mod Files".bold());
+        if let Some(version_dir) = version_dir {
+            download(version_dir, to_share, Vec::new()).await?;
+        }
         download(profile.output_dir.clone(), to_download, to_install).await?;
+        link(&profile.output_dir, to_link)?;
     }
 
     if error {

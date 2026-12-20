@@ -28,7 +28,7 @@ use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use clap::{CommandFactory, Parser};
 use cli::{Ferium, ModpackSubCommands, ProfileSubCommands, SubCommands};
 use colored::{ColoredString, Colorize};
-use indicatif::ProgressStyle;
+use indicatif::{ProgressBar, ProgressStyle};
 use libium::{
     config::{
         self,
@@ -52,6 +52,18 @@ pub static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 #[must_use]
 pub const fn default_semaphore() -> Semaphore {
     Semaphore::const_new(DEFAULT_PARALLEL_TASKS)
+}
+
+/// Print `msg` above `progress_bar`
+///
+/// `ProgressBar::println` prints nothing when the progress bar is hidden
+/// (e.g. when stdout is not a terminal), so fall back to a plain `println!` in that case.
+pub fn println_above(progress_bar: &ProgressBar, msg: impl AsRef<str>) {
+    if progress_bar.is_hidden() {
+        println!("{}", msg.as_ref());
+    } else {
+        progress_bar.println(msg);
+    }
 }
 
 /// Indicatif themes
@@ -118,6 +130,11 @@ fn main() -> ExitCode {
 }
 
 async fn actual_main(mut cli_app: Ferium) -> Result<()> {
+    // Dependencies enable both of rustls' `ring` and `aws-lc-rs` backends,
+    // so rustls cannot pick one automatically and panics on the first TLS connection.
+    // This errors if a provider is already installed (e.g. by another test), which is fine to ignore.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // The complete command should not require a config.
     // See [#139](https://github.com/gorilla-devs/ferium/issues/139) for why this might be a problem.
     if let SubCommands::Complete { shell } = cli_app.subcommand {
@@ -160,27 +177,37 @@ async fn actual_main(mut cli_app: Ferium) -> Result<()> {
         .join(".config")
         .join("ferium")
         .join("config.json");
-    let config_path = &cli_app
+    let custom_config_path = cli_app
         .config_file
-        .or_else(|| var_os("FERIUM_CONFIG_FILE").map(Into::into))
-        .unwrap_or({
-            #[cfg(target_os = "macos")]
-            {
-                old_default_config_path.clone()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                libium::PROJECT_DIRS.config_dir().join("config.json")
-            }
-        });
+        .or_else(|| var_os("FERIUM_CONFIG_FILE").map(Into::into));
+    let is_custom_config = custom_config_path.is_some();
+    let config_path = &custom_config_path.unwrap_or({
+        #[cfg(target_os = "macos")]
+        {
+            old_default_config_path.clone()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            libium::PROJECT_DIRS.config_dir().join("config.json")
+        }
+    });
 
     // Handle old configs which may be in a different path
-    if !config_path.exists() && old_default_config_path.exists() {
+    // Don't do this for custom paths, or else the user's default config would be moved there
+    if !is_custom_config && !config_path.exists() && old_default_config_path.exists() {
         std::fs::rename(old_default_config_path, config_path)
             .context("Failed to relocate config file to the new path, try doing so manually.")?;
     }
 
     let mut config = config::read_config(config_path)?;
+
+    // Creating symlinks on Windows requires special privileges, so mods are not shared there
+    #[cfg(windows)]
+    let shared_dir: Option<std::path::PathBuf> = None;
+    #[cfg(not(windows))]
+    let shared_dir = cli_app
+        .shared_dir
+        .or_else(|| Some(config_path.parent()?.join("shared")));
 
     let mut did_add_fail = false;
 
@@ -470,7 +497,7 @@ async fn actual_main(mut cli_app: Ferium) -> Result<()> {
         SubCommands::Upgrade => {
             let profile = get_active_profile(&mut config)?;
             check_empty_profile(profile)?;
-            subcommands::upgrade(profile).await?;
+            subcommands::upgrade(profile, shared_dir.as_deref()).await?;
         }
     }
 

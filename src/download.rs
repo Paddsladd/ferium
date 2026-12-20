@@ -1,5 +1,5 @@
-use crate::{default_semaphore, SEMAPHORE, STYLE_BYTE, TICK};
-use anyhow::{anyhow, bail, Error, Result};
+use crate::{default_semaphore, println_above, SEMAPHORE, STYLE_BYTE, TICK};
+use anyhow::{anyhow, bail, Context as _, Error, Result};
 use colored::Colorize as _;
 use fs_extra::{
     dir::{copy as copy_dir, CopyOptions as DirCopyOptions},
@@ -10,23 +10,16 @@ use libium::{iter_ext::IterExt as _, upgrade::DownloadData};
 use parking_lot::Mutex;
 use std::{
     ffi::OsString,
-    fs::{copy, create_dir_all, read_dir, remove_file},
+    fs::{copy, create_dir_all, read_dir, read_link, remove_file, rename, Metadata},
+    mem::take,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tokio::task::JoinSet;
 
-/// Check the given `directory`
-///
-/// - If there are files there that are not in `to_download` or `to_install`, they will be moved to `directory`/.old
-/// - If a file in `to_download` or `to_install` is already there, it will be removed from the respective vector
-/// - If the file is a `.part` file or if the move failed, the file will be deleted
-pub async fn clean(
-    directory: &Path,
-    to_download: &mut Vec<DownloadData>,
-    to_install: &mut Vec<(OsString, PathBuf)>,
-) -> Result<()> {
+/// Remove downloadables with duplicate filenames from `to_download`, and warn about them
+pub fn remove_dupes(to_download: &mut Vec<DownloadData>) {
     let dupes = find_dupes_by_key(to_download, DownloadData::filename);
     if !dupes.is_empty() {
         println!(
@@ -43,6 +36,76 @@ pub async fn clean(
             .bold()
         );
     }
+}
+
+/// Files to download to the shared directory, and the `(name, target)` symlinks to create
+type Shared = (Vec<DownloadData>, Vec<(OsString, PathBuf)>);
+
+/// Move the files in `to_download` that should go through the shared `version_dir` out of it
+///
+/// - If a file is already in `version_dir`, it will only be linked
+/// - If a file was previously downloaded directly to `output_dir`, it is moved to `version_dir`
+/// - If `version_dir` has a _different_ file with the same name (e.g. for another mod loader),
+///   or if `to_install` has a file with that name, it is left in `to_download`
+pub fn share(
+    to_download: &mut Vec<DownloadData>,
+    to_install: &[(OsString, PathBuf)],
+    output_dir: &Path,
+    version_dir: &Path,
+) -> Result<Shared> {
+    let mut to_share = Vec::new();
+    let mut to_link = Vec::new();
+
+    for downloadable in take(to_download) {
+        let name = OsString::from(downloadable.filename());
+        let shared_file = version_dir.join(&name);
+        let existing_file = output_dir.join(&name);
+        let matches = |file: &Metadata| file.is_file() && file.len() == downloadable.length as u64;
+
+        // Installing would write through the symlink and overwrite the shared file
+        if to_install.iter().any(|(installed, _)| *installed == name) {
+            to_download.push(downloadable);
+            continue;
+        }
+
+        if let Ok(file) = shared_file.metadata() {
+            if !matches(&file) {
+                to_download.push(downloadable);
+                continue;
+            }
+        } else {
+            create_dir_all(version_dir)?;
+            if existing_file
+                .symlink_metadata()
+                .is_ok_and(|file| matches(&file))
+            {
+                move_file(&existing_file, &shared_file, &FileCopyOptions::new())?;
+            } else {
+                // Downloads are appended to the `.part` file, so remove any interrupted ones
+                let part_file = shared_file.with_extension("part");
+                if part_file.exists() {
+                    remove_file(part_file)?;
+                }
+                to_share.push(downloadable);
+            }
+        }
+        to_link.push((name, shared_file));
+    }
+
+    Ok((to_share, to_link))
+}
+
+/// Check the given `directory`
+///
+/// - If there are files there that are not in `to_download` or `to_install`, they will be moved to `directory`/.old
+/// - If a file in `to_download` or `to_install` is already there, it will be removed from the respective vector
+/// - If the file is a `.part` file or if the move failed, the file will be deleted
+pub async fn clean(
+    directory: &Path,
+    to_download: &mut Vec<DownloadData>,
+    to_install: &mut Vec<(OsString, PathBuf)>,
+) -> Result<()> {
+    remove_dupes(to_download);
     create_dir_all(directory.join(".old"))?;
     for file in read_dir(directory)? {
         let file = file?;
@@ -75,6 +138,66 @@ pub async fn clean(
                 remove_file(file.path())?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Check the symlinks in `directory` against `to_link`
+///
+/// Should be run after [`clean`], which ignores symlinks.
+///
+/// - If a symlink already points to the target of the `to_link` entry with its name, it is kept and removed from `to_link`
+/// - If any other symlink points into `shared_dir`, it is a stale shared mod and is deleted
+/// - If any other symlink has the name of a `to_link` entry, it is moved to `directory`/.old to make room
+/// - All other symlinks are left alone
+pub fn clean_links(
+    directory: &Path,
+    to_link: &mut Vec<(OsString, PathBuf)>,
+    shared_dir: &Path,
+) -> Result<()> {
+    for file in read_dir(directory)? {
+        let file = file?;
+        if !file.file_type()?.is_symlink() {
+            continue;
+        }
+        let name = file.file_name();
+        let target = read_link(file.path())?;
+        if let Some(index) = to_link
+            .iter()
+            .position(|(link_name, link_target)| *link_name == name && *link_target == target)
+        {
+            to_link.remove(index);
+        // Stale shared mods are deleted; other symlinks in the way are moved to .old, or deleted if that fails
+        } else if target.starts_with(shared_dir)
+            || (to_link.iter().any(|(link_name, _)| *link_name == name)
+                && rename(file.path(), directory.join(".old").join(&name)).is_err())
+        {
+            remove_file(file.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Create a symlink in `output_dir` for each `(name, target)` in `to_link`
+pub fn link(output_dir: &Path, to_link: Vec<(OsString, PathBuf)>) -> Result<()> {
+    for (name, target) in to_link {
+        let link = output_dir.join(&name);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(&target, &link);
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_file(&target, &link);
+        result.with_context(|| {
+            format!(
+                "Failed to create symlink {} -> {}",
+                link.display(),
+                target.display()
+            )
+        })?;
+        println!(
+            "{} Linked             {}",
+            *TICK,
+            name.to_string_lossy().dimmed()
+        );
     }
     Ok(())
 }
@@ -125,15 +248,18 @@ pub async fn download(
                     progress_bar.lock().inc(additional as u64);
                 })
                 .await?;
-            progress_bar.lock().println(format!(
-                "{} Downloaded  {:>7}  {}",
-                *TICK,
-                size::Size::from_bytes(length)
-                    .format()
-                    .with_base(size::Base::Base10)
-                    .to_string(),
-                filename.dimmed(),
-            ));
+            println_above(
+                &progress_bar.lock(),
+                format!(
+                    "{} Downloaded  {:>7}  {}",
+                    *TICK,
+                    size::Size::from_bytes(length)
+                        .format()
+                        .with_base(size::Base::Base10)
+                        .to_string(),
+                    filename.dimmed(),
+                ),
+            );
             Ok::<(), Error>(())
         });
     }
