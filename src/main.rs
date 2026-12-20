@@ -118,6 +118,11 @@ fn main() -> ExitCode {
 }
 
 async fn actual_main(mut cli_app: Ferium) -> Result<()> {
+    // Dependencies enable both of rustls' `ring` and `aws-lc-rs` backends,
+    // so rustls cannot pick one automatically and panics on the first TLS connection.
+    // This errors if a provider is already installed (e.g. by another test), which is fine to ignore.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // The complete command should not require a config.
     // See [#139](https://github.com/gorilla-devs/ferium/issues/139) for why this might be a problem.
     if let SubCommands::Complete { shell } = cli_app.subcommand {
