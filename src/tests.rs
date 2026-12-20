@@ -4,13 +4,16 @@ use crate::{
     actual_main,
     cli::{Ferium, FilterArguments, ModpackSubCommands, Platform, ProfileSubCommands, SubCommands},
 };
+use anyhow::Result;
 use libium::config::structs::ModLoader;
 use std::{
     assert_matches,
     env::current_dir,
     fs::{copy, create_dir_all},
     path::PathBuf,
+    sync::LazyLock,
 };
+use tokio::runtime::Runtime;
 
 const DEFAULT: Ferium = Ferium {
     subcommand: SubCommands::Profile { subcommand: None },
@@ -20,6 +23,14 @@ const DEFAULT: Ferium = Ferium {
     curseforge_api_key: None,
     config_file: None,
 };
+
+/// The API clients are shared statics, and the GitHub client only works while the runtime that
+/// it was first used in is alive. So all the tests have to run in the same runtime.
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().unwrap());
+
+fn run(args: Ferium) -> Result<()> {
+    RUNTIME.block_on(actual_main(args))
+}
 
 fn get_args(subcommand: SubCommands, config_file: Option<&str>) -> Ferium {
     let running = PathBuf::from(".")
@@ -39,13 +50,13 @@ fn get_args(subcommand: SubCommands, config_file: Option<&str>) -> Ferium {
 }
 
 // TODO
-// #[tokio::test(flavor = "multi_thread")]
-// async fn arg_parse() {}
+// #[test]
+// fn arg_parse() {}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn create_profile_no_profiles_to_import() {
+#[test]
+fn create_profile_no_profiles_to_import() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Create {
                     // There should be no other profiles to import mods from
@@ -57,16 +68,15 @@ async fn create_profile_no_profiles_to_import() {
                 })
             },
             None,
-        ))
-        .await,
+        )),
         Err(_),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn create_profile_rel_dir() {
+#[test]
+fn create_profile_rel_dir() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Create {
                     // There should be no other profiles to import mods from
@@ -78,16 +88,15 @@ async fn create_profile_rel_dir() {
                 })
             },
             None,
-        ))
-        .await,
+        )),
         Err(_),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn create_profile_import_mods() {
+#[test]
+fn create_profile_import_mods() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Create {
                     // There should be no other profiles to import mods from
@@ -99,16 +108,15 @@ async fn create_profile_import_mods() {
                 })
             },
             Some("one_profile_full"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn create_profile_existing_name() {
+#[test]
+fn create_profile_existing_name() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Create {
                     import: None,
@@ -119,16 +127,15 @@ async fn create_profile_existing_name() {
                 })
             },
             None,
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn create_profile() {
+#[test]
+fn create_profile() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Create {
                     import: None,
@@ -139,64 +146,62 @@ async fn create_profile() {
                 })
             },
             None,
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn add_modrinth() {
+#[test]
+fn add_modrinth() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec!["starlight".to_owned()],
                 force: false,
                 filters: FilterArguments::default(),
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn add_curseforge() {
+#[test]
+fn add_curseforge() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec!["591388".to_owned()],
                 force: false,
                 filters: FilterArguments::default(),
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn add_github() {
+#[test]
+#[ignore = "requires GITHUB_TOKEN, as GitHub's GraphQL API does not allow unauthenticated requests"]
+fn add_github() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec!["CaffeineMC/sodium".to_owned()],
                 force: false,
                 filters: FilterArguments::default(),
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn add_all() {
+#[test]
+#[ignore = "requires GITHUB_TOKEN, as GitHub's GraphQL API does not allow unauthenticated requests"]
+fn add_all() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec![
                     "starlight".to_owned(),
@@ -207,16 +212,16 @@ async fn add_all() {
                 filters: FilterArguments::default(),
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn already_added() {
+#[test]
+#[ignore = "requires GITHUB_TOKEN, as GitHub's GraphQL API does not allow unauthenticated requests"]
+fn already_added() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec![
                     "starlight".to_owned(),
@@ -227,16 +232,16 @@ async fn already_added() {
                 filters: FilterArguments::default(),
             },
             Some("one_profile_full"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn add_all_pinned() {
+#[test]
+#[ignore = "requires GITHUB_TOKEN, as GitHub's GraphQL API does not allow unauthenticated requests"]
+fn add_all_pinned() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec![
                     "starlight:HZYU0kdg".to_owned(),
@@ -247,16 +252,16 @@ async fn add_all_pinned() {
                 filters: FilterArguments::default(),
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn add_all_invalid_pins() {
+#[test]
+#[ignore = "requires GITHUB_TOKEN, as GitHub's GraphQL API does not allow unauthenticated requests"]
+fn add_all_invalid_pins() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Add {
                 identifiers: vec![
                     "starlight:ihzX2Dvy".to_owned(),
@@ -267,32 +272,30 @@ async fn add_all_invalid_pins() {
                 filters: FilterArguments::default(),
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Err(_),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn scan() {
+#[test]
+fn scan() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Scan {
                 platform: Platform::default(),
                 directory: Some(current_dir().unwrap().join("tests").join("test_mods")),
                 force: false,
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn modpack_add_modrinth() {
+#[test]
+fn modpack_add_modrinth() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpack {
                 subcommand: Some(ModpackSubCommands::Add {
                     identifier: "1KVo5zza".to_owned(),
@@ -301,16 +304,15 @@ async fn modpack_add_modrinth() {
                 })
             },
             Some("empty")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn modpack_add_curseforge() {
+#[test]
+fn modpack_add_curseforge() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpack {
                 subcommand: Some(ModpackSubCommands::Add {
                     identifier: "452013".to_owned(),
@@ -319,183 +321,171 @@ async fn modpack_add_curseforge() {
                 })
             },
             Some("empty")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list_no_profile() {
+#[test]
+fn list_no_profile() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::List {
                 verbose: false,
                 markdown: false
             },
             Some("empty"),
-        ))
-        .await,
+        )),
         Err(_),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list_empty_profile() {
+#[test]
+fn list_empty_profile() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::List {
                 verbose: false,
                 markdown: false
             },
             Some("empty_profile"),
-        ))
-        .await,
+        )),
         Err(_),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list() {
+#[test]
+fn list() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::List {
                 verbose: false,
                 markdown: false
             },
             Some("one_profile_full"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list_verbose() {
+#[test]
+fn list_verbose() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::List {
                 verbose: true,
                 markdown: false
             },
             Some("one_profile_full"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list_markdown() {
+#[test]
+fn list_markdown() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::List {
                 verbose: true,
                 markdown: true
             },
             Some("one_profile_full"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list_profiles() {
+#[test]
+fn list_profiles() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profiles,
             Some("two_profiles_one_empty"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn list_modpacks() {
+#[test]
+fn list_modpacks() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpacks,
             Some("two_modpacks_mdactive"),
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn upgrade() {
+#[test]
+fn upgrade() {
     assert_matches!(
-        actual_main(get_args(SubCommands::Upgrade, Some("one_profile_full"))).await,
+        run(get_args(SubCommands::Upgrade, Some("one_profile_full"))),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn upgrade_md_modpacks() {
+#[test]
+fn upgrade_md_modpacks() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpack {
                 subcommand: Some(ModpackSubCommands::Upgrade)
             },
             Some("two_modpacks_mdactive")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn upgrade_cf_modpack() {
+#[test]
+fn upgrade_cf_modpack() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpack {
                 subcommand: Some(ModpackSubCommands::Upgrade)
             },
             Some("two_modpacks_cfactive")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn profile_switch() {
+#[test]
+fn profile_switch() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Switch {
                     profile_name: Some("Profile Two".to_owned())
                 })
             },
             Some("two_profiles_one_empty")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn modpack_switch() {
+#[test]
+fn modpack_switch() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpack {
                 subcommand: Some(ModpackSubCommands::Switch {
                     modpack_name: Some("MR Fabulously Optimised".to_owned())
                 })
             },
             Some("two_modpacks_cfactive")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn remove_fail() {
+#[test]
+fn remove_fail() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Remove {
                 mod_names: vec![
                     "starlght (fabric)".to_owned(),
@@ -504,16 +494,15 @@ async fn remove_fail() {
                 ]
             },
             Some("two_profiles_one_empty")
-        ))
-        .await,
+        )),
         Err(_),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn remove_name() {
+#[test]
+fn remove_name() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Remove {
                 mod_names: vec![
                     "starlight (fabric)".to_owned(),
@@ -522,16 +511,15 @@ async fn remove_name() {
                 ]
             },
             Some("two_profiles_one_empty")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn remove_id() {
+#[test]
+fn remove_id() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Remove {
                 mod_names: vec![
                     "H8CaAYZC".to_owned(),
@@ -540,14 +528,13 @@ async fn remove_id() {
                 ]
             },
             Some("two_profiles_one_empty")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn remove_slug() {
+#[test]
+fn remove_slug() {
     // Load the slugs into the config first
     let mut args = get_args(
         SubCommands::List {
@@ -556,7 +543,7 @@ async fn remove_slug() {
         },
         Some("two_profiles_one_empty"),
     );
-    assert_matches!(actual_main(args.clone()).await, Ok(()));
+    assert_matches!(run(args.clone()), Ok(()));
 
     args.subcommand = SubCommands::Remove {
         mod_names: vec![
@@ -565,13 +552,13 @@ async fn remove_slug() {
             "sodium".to_owned(),
         ],
     };
-    assert_matches!(actual_main(args).await, Ok(()));
+    assert_matches!(run(args), Ok(()));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn delete_profile() {
+#[test]
+fn delete_profile() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Profile {
                 subcommand: Some(ProfileSubCommands::Delete {
                     profile_name: Some("Profile Two".to_owned()),
@@ -579,16 +566,15 @@ async fn delete_profile() {
                 })
             },
             Some("two_profiles_one_empty")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn delete_modpack() {
+#[test]
+fn delete_modpack() {
     assert_matches!(
-        actual_main(get_args(
+        run(get_args(
             SubCommands::Modpack {
                 subcommand: Some(ModpackSubCommands::Delete {
                     modpack_name: Some("MR Fabulously Optimised".to_owned()),
@@ -596,8 +582,7 @@ async fn delete_modpack() {
                 })
             },
             Some("two_modpacks_cfactive")
-        ))
-        .await,
+        )),
         Ok(()),
     );
 }
