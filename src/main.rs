@@ -177,22 +177,24 @@ async fn actual_main(mut cli_app: Ferium) -> Result<()> {
         .join(".config")
         .join("ferium")
         .join("config.json");
-    let config_path = &cli_app
+    let custom_config_path = cli_app
         .config_file
-        .or_else(|| var_os("FERIUM_CONFIG_FILE").map(Into::into))
-        .unwrap_or({
-            #[cfg(target_os = "macos")]
-            {
-                old_default_config_path.clone()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                libium::PROJECT_DIRS.config_dir().join("config.json")
-            }
-        });
+        .or_else(|| var_os("FERIUM_CONFIG_FILE").map(Into::into));
+    let is_custom_config = custom_config_path.is_some();
+    let config_path = &custom_config_path.unwrap_or({
+        #[cfg(target_os = "macos")]
+        {
+            old_default_config_path.clone()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            libium::PROJECT_DIRS.config_dir().join("config.json")
+        }
+    });
 
     // Handle old configs which may be in a different path
-    if !config_path.exists() && old_default_config_path.exists() {
+    // Don't do this for custom paths, or else the user's default config would be moved there
+    if !is_custom_config && !config_path.exists() && old_default_config_path.exists() {
         std::fs::rename(old_default_config_path, config_path)
             .context("Failed to relocate config file to the new path, try doing so manually.")?;
     }
