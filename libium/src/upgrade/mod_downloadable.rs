@@ -1,6 +1,6 @@
 use super::{
-    from_gh_asset, from_gh_releases, from_mr_version, try_from_cf_file, DistributionDeniedError,
-    DownloadData,
+    check, from_gh_asset, from_gh_releases, from_mr_version, try_from_cf_file,
+    DistributionDeniedError, DownloadData, Metadata,
 };
 use crate::{
     config::{
@@ -10,7 +10,8 @@ use crate::{
     iter_ext::IterExt as _,
     CURSEFORGE_API, GITHUB_API, MODRINTH_API,
 };
-use std::cmp::Reverse;
+use octocrab::{models::repos::Release, Page};
+use std::{cmp::Reverse, mem::take};
 
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -28,7 +29,35 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
+/// Get the most recent releases of a GitHub repository
+async fn first_releases_page(owner: &str, repo: &str) -> Result<Page<Release>> {
+    Ok(GITHUB_API
+        .repos(owner, repo)
+        .releases()
+        .list()
+        .per_page(100)
+        .send()
+        .await?)
+}
+
 impl Mod {
+    /// Get the index of the latest file that matches the filters
+    async fn select_file(
+        &self,
+        files: &[(Metadata, DownloadData)],
+        profile_filters: &[Filter],
+    ) -> Result<usize> {
+        Ok(check::select_latest(
+            files.iter().map(|(m, _)| m),
+            if self.override_filters {
+                self.filters.clone()
+            } else {
+                [profile_filters, &self.filters].concat()
+            },
+        )
+        .await?)
+    }
+
     pub async fn fetch_download_file(&self, profile_filters: Vec<Filter>) -> Result<DownloadData> {
         match &self.identifier {
             ModIdentifier::CurseForgeProject(mod_id, Some(pin)) => {
@@ -37,19 +66,40 @@ impl Mod {
             ModIdentifier::ModrinthProject(_, Some(pin)) => {
                 Ok(from_mr_version(MODRINTH_API.version_get(pin).await?).1)
             }
-            ModIdentifier::GitHubRepository((owner, repo), Some(pin)) => Ok(from_gh_asset(
-                GITHUB_API
-                    .repos(owner, repo)
-                    .releases()
-                    .list()
-                    .send()
-                    .await?
-                    .items
-                    .into_iter()
-                    .flat_map(|release| release.assets)
-                    .find(|asset| &asset.node_id == pin)
-                    .ok_or(Error::InvalidPinID)?,
-            )),
+            ModIdentifier::GitHubRepository((owner, repo), Some(pin)) => {
+                let mut page = first_releases_page(owner, repo).await?;
+                loop {
+                    if let Some(asset) = take(&mut page.items)
+                        .into_iter()
+                        .flat_map(|release| release.assets)
+                        .find(|asset| &asset.node_id == pin)
+                    {
+                        return Ok(from_gh_asset(asset));
+                    }
+                    page = GITHUB_API
+                        .get_page(&page.next)
+                        .await?
+                        .ok_or(Error::InvalidPinID)?;
+                }
+            }
+            ModIdentifier::GitHubRepository((owner, repo), None) => {
+                let mut page = first_releases_page(owner, repo).await?;
+                let mut download_files = Vec::new();
+                // Only request older releases if there is nothing compatible in the newer ones
+                loop {
+                    download_files.extend(from_gh_releases(take(&mut page.items)));
+                    let err = match self.select_file(&download_files, &profile_filters).await {
+                        Ok(index) => return Ok(download_files.swap_remove(index).1),
+                        Err(
+                            err @ Error::CheckError(
+                                check::Error::FilterEmpty(_) | check::Error::IntersectFailure,
+                            ),
+                        ) => err,
+                        Err(err) => return Err(err),
+                    };
+                    page = GITHUB_API.get_page(&page.next).await?.ok_or(err)?;
+                }
+            }
             id => {
                 let download_files = match &id {
                     ModIdentifier::CurseForgeProject(id, None) => {
@@ -66,25 +116,10 @@ impl Mod {
                         .into_iter()
                         .map(from_mr_version)
                         .collect_vec(),
-                    ModIdentifier::GitHubRepository((owner, repo), None) => GITHUB_API
-                        .repos(owner, repo)
-                        .releases()
-                        .list()
-                        .send()
-                        .await
-                        .map(|r| from_gh_releases(r.items))?,
                     _ => unreachable!(),
                 };
 
-                let index = super::check::select_latest(
-                    download_files.iter().map(|(m, _)| m),
-                    if self.override_filters {
-                        self.filters.clone()
-                    } else {
-                        [profile_filters.clone(), self.filters.clone().clone()].concat()
-                    },
-                )
-                .await?;
+                let index = self.select_file(&download_files, &profile_filters).await?;
                 Ok(download_files.into_iter().nth(index).unwrap().1)
             }
         }
